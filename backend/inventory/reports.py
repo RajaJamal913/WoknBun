@@ -2,6 +2,8 @@
 Inventory reports. Stock on hand is always the sum of the ledger, so every report agrees with the others.
 Days are local business days (settings.TIME_ZONE), like the sales reports.
 """
+import calendar
+from datetime import date
 from decimal import Decimal
 
 from django.utils import timezone
@@ -62,6 +64,64 @@ def stock_summary():
         })
     return {"materials": out, "total_value": _m(total_value), "low_count": low,
             "value_note": "Value uses each material's most recent purchase cost."}
+
+
+def parse_month(text):
+    """'2026-11' -> (2026, 11); None or junk -> this month."""
+    try:
+        y, m = (int(x) for x in str(text).split("-"))
+        date(y, m, 1)
+        return y, m
+    except (TypeError, ValueError):
+        now = timezone.localdate()
+        return now.year, now.month
+
+
+def stock_overview(year, month, recent_limit=15):
+    """
+    The stock book for one month: what was bought (from posted bills), how much of each material, and the latest
+    stock that came in. 'Available now' is not here: it is the stock summary, which is always today's ledger.
+    """
+    first, last = date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+    posted = PurchaseInvoice.objects.filter(status="posted", invoice_date__gte=first, invoice_date__lte=last)
+    agg = posted.aggregate(n=Count("id"), total=Sum("total"), paid=Sum("amount_paid"))
+    total, paid = agg["total"] or MONEY0, agg["paid"] or MONEY0
+
+    factors = {m.pk: m.purchase_factor for m in RawMaterial.objects.all()}
+    per_material = []
+    for r in (PurchaseInvoiceLine.objects.filter(invoice__in=posted).values("material_id")
+              .annotate(stock=Sum("stock_quantity"), amount=Sum("line_total"), bills=Count("invoice_id", distinct=True))):
+        f = factors.get(r["material_id"]) or Decimal("1")
+        per_material.append({"material": r["material_id"], "bought": _q(r["stock"]), "bought_purchase": _q(r["stock"] / f),
+                             "amount": _m(r["amount"]), "bills": r["bills"]})
+
+    # Latest stock that came in, newest first: bought stock (a bill line) and opening stock.
+    recent = []
+    lines = (PurchaseInvoiceLine.objects.filter(invoice__status="posted").select_related("invoice__supplier", "material")
+             .order_by("-invoice__invoice_date", "-invoice_id", "-id")[:recent_limit])
+    for l in lines:
+        recent.append({"date": l.invoice.invoice_date.isoformat(), "kind": "purchase", "material": l.material.name,
+                       "quantity": _q(l.quantity), "unit": l.purchase_unit, "amount": _m(l.line_total),
+                       "supplier": l.invoice.supplier.name, "invoice": l.invoice_id, "_k": (l.invoice.invoice_date, l.invoice_id)})
+    for mv in (StockMovement.objects.filter(movement_type="opening", quantity__gt=0).select_related("material")
+               .order_by("-created_at", "-id")[:recent_limit]):
+        day = timezone.localtime(mv.created_at).date()
+        f = mv.material.purchase_factor or Decimal("1")
+        recent.append({"date": day.isoformat(), "kind": "opening", "material": mv.material.name,
+                       "quantity": _q(mv.quantity / f), "unit": mv.material.purchase_unit, "amount": None,
+                       "supplier": "", "invoice": None, "_k": (day, mv.pk)})
+    recent.sort(key=lambda r: r["_k"], reverse=True)
+    for r in recent:
+        del r["_k"]
+
+    return {
+        "month": f"{year:04d}-{month:02d}", "label": first.strftime("%B %Y"),
+        "from": first.isoformat(), "to": last.isoformat(),
+        "bought": {"amount": _m(total), "paid": _m(paid), "due": _m(total - paid), "bills": agg["n"] or 0},
+        "materials": per_material,
+        "recent": recent[:recent_limit],
+        "note": "Bought = posted purchase bills dated in this month (voided bills are not counted).",
+    }
 
 
 LABELS = dict(StockMovement.TYPE_CHOICES)

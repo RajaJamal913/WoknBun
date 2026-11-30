@@ -18,6 +18,7 @@ urlpatterns = [
     path("inventory/stock-counts/", views.StockCountView.as_view(), name="inv-stock-counts"),
     path("inventory/alerts/", views.AlertsView.as_view(), name="inv-alerts"),
     path("inventory/reports/stock-summary/", views.StockSummaryView.as_view(), name="inv-report-summary"),
+    path("inventory/reports/stock-overview/", views.StockOverviewView.as_view(), name="inv-report-overview"),
     path("inventory/reports/stock-ledger/", views.StockLedgerView.as_view(), name="inv-report-ledger"),
     path("inventory/reports/purchases/", views.PurchaseReportView.as_view(), name="inv-report-purchases"),
 ]

@@ -1,12 +1,12 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from inventory.models import (PurchaseInvoice, PurchaseInvoiceLine, PurchasePayment, RawMaterial, RecipeLine, StockCount,
+from inventory.models import (ExtraDealComponent, ExtraRecipeLine, PurchaseInvoice, PurchaseInvoiceLine, PurchasePayment, RawMaterial, RecipeLine, StockCount,
                               StockCountLine, StockMovement, Supplier)
 
 # Children first, because most links are PROTECT.
 ORDER = [StockCountLine, StockCount, PurchasePayment, PurchaseInvoiceLine, PurchaseInvoice, StockMovement, RecipeLine,
-         RawMaterial, Supplier]
+         ExtraRecipeLine, ExtraDealComponent, RawMaterial, Supplier]
 
 
 class Command(BaseCommand):

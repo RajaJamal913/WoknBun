@@ -15,6 +15,8 @@ from accounts.authentication import OptionalCustomerAuthentication
 from pos.permissions import CanRefund, CanViewReports, IsCashierOrAbove, IsPOSStaff, owns_shift, staff_role
 from pos.report_views import _date_param, _range
 
+from inventory import consumption
+
 from . import reports
 from .models import Category, Deal, MenuItem, Order, Refund, Settlement
 from .pricing import money
@@ -97,7 +99,7 @@ def _bad_request(message):
 def _locked_pos_order(order_id):
     """Row-locked fetch so a double-click or a second terminal can't act on the same order twice."""
     try:
-        return Order.objects.select_for_update().select_related("shift").get(id=order_id, source="pos")
+        return Order.objects.select_for_update(of=("self",)).select_related("shift").get(id=order_id, source="pos")
     except Order.DoesNotExist:
         raise Http404("Order not found.")
 
@@ -156,6 +158,7 @@ class PosSettleOrderView(APIView):
             order.status = "settled"
             order.settled_at = timezone.now()
             order.save(update_fields=["status", "settled_at"])
+            consumption.safely(consumption.deduct_for_sale, order, request.user)
 
         return Response({
             "order": PosOrderSerializer(order, context={"request": request}).data,
@@ -179,6 +182,7 @@ class PosRefundOrderView(APIView):
             )
             order.status = "refunded"
             order.save(update_fields=["status"])
+            consumption.safely(consumption.reverse_for_sale, order, request.user)
         return Response({
             "order": PosOrderSerializer(order, context={"request": request}).data,
             "refund": RefundSerializer(refund).data,

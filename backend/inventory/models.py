@@ -182,6 +182,42 @@ class DealComponent(models.Model):
         return f"{self.deal_id}: {self.quantity} x price {self.price_id}"
 
 
+RESTAURANT_CHOICES = [("cor", "Cor"), ("shangyaki", "Shangyaki")]
+
+
+class ExtraRecipeLine(models.Model):
+    """
+    Same as RecipeLine, for the restaurants that have their OWN menu tables (Cor, Shangyaki). Their price ids
+    are not Wok & Bun price ids, so the restaurant is part of the key. The raw materials are shared.
+    """
+    restaurant = models.CharField(max_length=20, choices=RESTAURANT_CHOICES)
+    price_id = models.PositiveIntegerField(help_text="Id of that restaurant's MenuItemPrice")
+    material = models.ForeignKey(RawMaterial, on_delete=models.PROTECT, related_name="extra_recipe_lines")
+    quantity = models.DecimalField(max_digits=12, decimal_places=3)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["restaurant", "price_id", "material"], name="uniq_extra_recipe")]
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.restaurant} {self.price_id}: {self.quantity} x {self.material}"
+
+
+class ExtraDealComponent(models.Model):
+    """Same as DealComponent, for Cor / Shangyaki deals."""
+    restaurant = models.CharField(max_length=20, choices=RESTAURANT_CHOICES)
+    deal_id = models.PositiveIntegerField(help_text="Id of that restaurant's Deal")
+    price_id = models.PositiveIntegerField(help_text="Id of that restaurant's MenuItemPrice")
+    quantity = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["restaurant", "deal_id", "price_id"], name="uniq_extra_deal_component")]
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.restaurant} deal {self.deal_id}: {self.quantity} x price {self.price_id}"
+
+
 class StockCount(models.Model):
     """One counting session. Each item that differs from the system gets a 'count' movement for the difference."""
     client_ref = models.UUIDField(unique=True, null=True, blank=True)

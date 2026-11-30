@@ -44,7 +44,7 @@ class InvBase(APITestCase):
 
 
 class AccessTests(InvBase):
-    PATHS = ["materials/", "suppliers/", "purchase-invoices/", "reports/stock-summary/"]
+    PATHS = ["materials/", "suppliers/", "purchase-invoices/", "reports/stock-summary/", "reports/stock-overview/"]
 
     def test_only_managers_may_use_inventory(self):
         for p in self.PATHS:
@@ -603,3 +603,194 @@ class AdminCleanupTests(InvBase):
         self.run_action("retire", RawMaterial.objects.filter(pk=mat["id"]))
         self.assertFalse(RawMaterial.objects.get(pk=mat["id"]).is_active)
         self.assertTrue(StockMovement.objects.filter(material_id=mat["id"]).exists())
+
+
+class OtherRestaurantStockTests(RecipeBase):
+    """Cor and Shangyaki have their own menus and orders but share the raw materials with Wok & Bun."""
+    RESTAURANTS = ("cor", "shangyaki")
+
+    def make_menu(self, app):
+        from django.apps import apps
+        Category, Item, Price, DealM = (apps.get_model(app, n) for n in ("Category", "MenuItem", "MenuItemPrice", "Deal"))
+        cat = Category.objects.create(name="Mains")
+        item = Item.objects.create(category=cat, name="House Burger")
+        price = Price.objects.create(menu_item=item, label="", price="400")
+        deal = DealM.objects.create(name="Duo", description="two burgers", price="700")
+        return price, deal
+
+    def other_recipe(self, app, price, lines):
+        res = self.m.put(f"/api/inventory/recipes/{price.id}/?restaurant={app}",
+                         {"lines": [{"material": m.id, "quantity": str(q)} for m, q in lines]}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        return res.data
+
+    def other_order(self, app, items, settle=True):
+        res = self.c.post(f"/api/{app}/pos-orders/", {"client_order_id": str(uuid.uuid4()), "shift": self.shift.id,
+                                                      "order_type": "counter", "items": items}, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        oid = res.data["id"]
+        if settle:
+            s = self.c.post(f"/api/{app}/pos-orders/{oid}/settle/", {"payment_method": "card"}, format="json")
+            self.assertEqual(s.status_code, 200, s.content)
+        return oid
+
+    def test_settle_and_refund_move_shared_stock_for_each_restaurant(self):
+        self.set_recipe(self.single, [(self.chicken, 999)])        # Wok & Bun's recipe must never be used by another restaurant
+        for app in self.RESTAURANTS:
+            with self.subTest(app=app):
+                before = self.on_hand(self.chicken)
+                price, _ = self.make_menu(app)
+                data = self.other_recipe(app, price, [(self.chicken, 100)])
+                self.assertEqual(data["restaurant"], app)
+                self.assertEqual(data["coverage"]["with_recipe"], 1)       # (their menus come pre-filled, so only count recipes)
+                oid = self.other_order(app, [{"price_id": price.id, "quantity": 3}])
+                self.assertEqual(self.on_hand(self.chicken), before - 300)
+                row = StockMovement.objects.get(material=self.chicken, movement_type="sale", reference_type=f"{app}_order")
+                self.assertEqual(row.reference_id, oid)
+                r = self.m.post(f"/api/{app}/pos-orders/{oid}/refund/", {"reason": "cold"}, format="json")
+                self.assertEqual(r.status_code, 200, r.content)
+                self.assertEqual(self.on_hand(self.chicken), before)
+
+    def test_open_or_cancelled_orders_do_not_touch_stock(self):
+        price, _ = self.make_menu("cor")
+        self.other_recipe("cor", price, [(self.chicken, 100)])
+        oid = self.other_order("cor", [{"price_id": price.id, "quantity": 1}], settle=False)
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000"))
+        self.assertEqual(self.c.post(f"/api/cor/pos-orders/{oid}/cancel/", {"reason": "oops"}, format="json").status_code, 200)
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000"))
+
+    def test_same_order_number_in_two_restaurants_does_not_clash(self):
+        self.recipes_set()
+        price, _ = self.make_menu("cor")
+        self.other_recipe("cor", price, [(self.chicken, 100)])
+        main_id = self.punch_and_settle([{"price_id": self.single.id, "quantity": 1}])      # chicken -120
+        cor_id = self.other_order("cor", [{"price_id": price.id, "quantity": 1}])           # chicken -100
+        # (on SQLite both are order #1; PostgreSQL numbers differ. Either way each restaurant has its own ledger reference.)
+        self.assertEqual(StockMovement.objects.filter(reference_type="pos_order", reference_id=main_id).count(), 1)
+        self.assertEqual(StockMovement.objects.filter(reference_type="cor_order", reference_id=cor_id).count(), 1)
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000") - 220)
+        self.assertEqual(self.m.post(f"/api/cor/pos-orders/{cor_id}/refund/", {"reason": "x"}, format="json").status_code, 200)
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000") - 120)                # only Cor's part came back
+
+    def test_deal_contents_use_that_restaurants_menu(self):
+        price, deal = self.make_menu("shangyaki")
+        self.other_recipe("shangyaki", price, [(self.chicken, 50)])
+        res = self.m.put(f"/api/inventory/deals/{deal.id}/contents/?restaurant=shangyaki",
+                         {"components": [{"price": price.id, "quantity": 2}]}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        mine = [d for d in res.data["deals"] if d["id"] == deal.id][0]
+        self.assertEqual([(c["item_name"], c["quantity"]) for c in mine["components"]], [("House Burger", 2)])
+        self.other_order("shangyaki", [{"deal_id": deal.id, "quantity": 2}])
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000") - 200)
+
+    def test_recipes_are_kept_apart_per_restaurant(self):
+        price, _ = self.make_menu("cor")
+        self.other_recipe("cor", price, [(self.chicken, 100)])
+        main = self.m.get("/api/inventory/recipes/").data
+        self.assertEqual(main["coverage"]["with_recipe"], 0)                                 # Wok & Bun untouched
+        self.assertEqual(self.m.get("/api/inventory/recipes/?restaurant=cor").data["coverage"]["with_recipe"], 1)
+        self.assertEqual(self.m.get("/api/inventory/recipes/?restaurant=nope").status_code, 400)
+        # a Cor id that isn't a Wok & Bun id (or the reverse) is a 404, not a silent write to the wrong menu
+        self.assertEqual(self.m.put("/api/inventory/recipes/99999/?restaurant=cor", {"lines": []}, format="json").status_code, 404)
+
+
+class SharedRecipeTests(OtherRestaurantStockTests):
+    """Recipes are written once on the Wok & Bun menu; Cor and Shangyaki sell the same dishes and use them."""
+
+    def mirror_menu(self, app):
+        """Cor / Shangyaki's copy of some Wok & Bun dishes (same names, written a little differently)."""
+        from django.apps import apps
+        Category, Item, Price, DealM = (apps.get_model(app, n) for n in ("Category", "MenuItem", "MenuItemPrice", "Deal"))
+        cat = Category.objects.create(name="Mains")
+        burger = Item.objects.create(category=cat, name="  zinger  BURGER ")
+        single = Price.objects.create(menu_item=burger, label="single", price="500")
+        fries_item = Item.objects.create(category=cat, name="Fries")
+        fries = Price.objects.create(menu_item=fries_item, label="", price="200")
+        other = Price.objects.create(menu_item=Item.objects.create(category=cat, name="Cor Only Special"), label="", price="900")
+        deal = DealM.objects.create(name="combo", description="", price="650")
+        return single, fries, other, deal
+
+    def test_one_recipe_serves_all_three_restaurants(self):
+        self.set_recipe(self.single, [(self.chicken, 120)])
+        self.set_recipe(self.fries, [(self.potato, 200)])
+        self.set_deal([(self.single, 1), (self.fries, 1)])
+        for n, app in enumerate(self.RESTAURANTS):
+            with self.subTest(app=app):
+                single, fries, _, deal = self.mirror_menu(app)
+                c0, p0 = self.on_hand(self.chicken), self.on_hand(self.potato)
+                self.other_order(app, [{"price_id": single.id, "quantity": 2}])            # 2 burgers
+                self.assertEqual(self.on_hand(self.chicken), c0 - 240)
+                self.other_order(app, [{"deal_id": deal.id, "quantity": 1}])               # the deal -> same contents
+                self.assertEqual((self.on_hand(self.chicken), self.on_hand(self.potato)), (c0 - 360, p0 - 200))
+        before = self.on_hand(self.chicken)
+        self.punch_and_settle([{"price_id": self.single.id, "quantity": 1}])               # and Wok & Bun itself
+        self.assertEqual(self.on_hand(self.chicken), before - 120)
+
+    def test_dish_with_no_match_or_no_recipe_uses_nothing(self):
+        self.set_recipe(self.single, [(self.chicken, 120)])
+        single, fries, other, deal = self.mirror_menu("cor")
+        self.other_order("cor", [{"price_id": other.id, "quantity": 1}, {"price_id": fries.id, "quantity": 1}])
+        self.assertEqual(self.on_hand(self.chicken), Decimal("10000"))
+        self.assertEqual(self.on_hand(self.potato), Decimal("5000"))
+
+    def test_screen_shows_the_inherited_recipe(self):
+        self.set_recipe(self.single, [(self.chicken, 120)])
+        single, *_ = self.mirror_menu("cor")
+        data = self.m.get("/api/inventory/recipes/?restaurant=cor").data
+        size = [s for i in data["items"] for s in i["sizes"] if s["price_id"] == single.id][0]
+        self.assertTrue(size["has_recipe"] and size["inherited"])
+        self.assertEqual(size["lines"][0]["quantity"], "120")
+
+
+class StockOverviewTests(InvBase):
+    def bill(self, sup, lines, day):
+        res = self.buy(sup, lines)
+        PurchaseInvoice.objects.filter(pk=res.data["id"]).update(invoice_date=day)
+        return res.data
+
+    def test_month_totals_per_material_and_recent_list(self):
+        from datetime import date
+        flour, oil, sup = self.material("Flour", "g", "kg", "1000"), self.material("Oil", "ml", "litre", "1000"), self.supplier()
+        self.bill(sup, [{"material": flour["id"], "quantity": "4", "unit_price": "200"}], date(2026, 10, 30))   # last month
+        self.bill(sup, [{"material": flour["id"], "quantity": "2", "unit_price": "200"}], date(2026, 11, 3))
+        self.bill(sup, [{"material": flour["id"], "quantity": "1", "unit_price": "210"},
+                        {"material": oil["id"], "quantity": "3", "unit_price": "500"}], date(2026, 11, 20))
+        bad = self.bill(sup, [{"material": oil["id"], "quantity": "9", "unit_price": "999"}], date(2026, 11, 21))
+        self.m.post(f"/api/inventory/purchase-invoices/{bad['id']}/void/", {"reason": "typo"}, format="json")
+
+        d = self.m.get("/api/inventory/reports/stock-overview/?month=2026-11").data
+        self.assertEqual((d["label"], d["from"], d["to"]), ("November 2026", "2026-11-01", "2026-11-30"))
+        self.assertEqual((d["bought"]["bills"], d["bought"]["amount"]), (2, "2110.00"))     # 400 + (210 + 1500); void & October excluded
+        by = {r["material"]: r for r in d["materials"]}
+        self.assertEqual((by[flour["id"]]["bought_purchase"], by[flour["id"]]["bought"], by[flour["id"]]["amount"]), ("3", "3000", "610.00"))
+        self.assertEqual((by[oil["id"]]["bought_purchase"], by[oil["id"]]["amount"]), ("3", "1500.00"))
+        # recent: newest first, voided bill left out, last month's bill still shown
+        self.assertEqual([(r["date"], r["material"]) for r in d["recent"] if r["kind"] == "purchase"],
+                         [("2026-11-20", "Oil"), ("2026-11-20", "Flour"), ("2026-11-03", "Flour"), ("2026-10-30", "Flour")])
+
+    def test_empty_month_and_bad_month(self):
+        d = self.m.get("/api/inventory/reports/stock-overview/?month=2020-02").data
+        self.assertEqual((d["bought"]["amount"], d["bought"]["bills"], d["materials"], d["to"]), ("0.00", 0, [], "2020-02-29"))
+        self.assertEqual(self.m.get("/api/inventory/reports/stock-overview/?month=junk").status_code, 200)   # falls back to this month
+
+    def test_opening_stock_is_listed_as_added_stock(self):
+        self.material("Flour", "g", "kg", "1000", opening="2000")
+        rows = self.m.get("/api/inventory/reports/stock-overview/").data["recent"]
+        self.assertEqual([(r["kind"], r["material"], r["quantity"], r["unit"]) for r in rows], [("opening", "Flour", "2", "kg")])
+
+
+class SwitchToGramsTests(InvBase):
+    def test_existing_kg_ingredient_can_switch_to_counting_in_grams(self):
+        chicken, sup = self.material("Chicken", "g", "kg", "1000", opening="4900"), self.supplier()
+        self.buy(sup, [{"material": chicken["id"], "quantity": "2", "unit_price": "800"}])          # 2 kg bought before the switch
+        before = stock_on_hand(RawMaterial.objects.get(pk=chicken["id"]))
+        res = self.m.patch(f"/api/inventory/materials/{chicken['id']}/",
+                           {"stock_unit": "g", "purchase_unit": "g", "purchase_factor": "1", "reorder_level": "5000"}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        mat = RawMaterial.objects.get(pk=chicken["id"])
+        self.assertEqual((mat.purchase_unit, mat.stock_unit, mat.purchase_factor, mat.reorder_level), ("g", "g", 1, 5000))
+        self.assertEqual(stock_on_hand(mat), before)                                               # the stock itself is untouched
+        # new purchases are now in grams, and the old bill keeps what it said then
+        self.buy(sup, [{"material": chicken["id"], "quantity": "500", "unit_price": "0.8"}])
+        self.assertEqual(stock_on_hand(mat), before + 500)
+        self.assertEqual(sorted(PurchaseInvoiceLine.objects.values_list("purchase_unit", "stock_quantity")), [("g", 500), ("kg", 2000)])

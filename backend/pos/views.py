@@ -22,7 +22,7 @@ def _locked_order(order_id):
     """Fetch an order row-locked (inside a transaction) so double-clicks and
     two terminals can't act on the same order at once."""
     try:
-        return Order.objects.select_for_update().select_related("shift").get(id=order_id)
+        return Order.objects.select_for_update(of=("self",)).select_related("shift").get(id=order_id)
     except Order.DoesNotExist:
         raise Http404("Order not found.")
 

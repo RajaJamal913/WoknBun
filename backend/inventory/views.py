@@ -1,16 +1,17 @@
 from datetime import timedelta
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError
 from django.db.models import DateTimeField, DecimalField, F, Max, Q, Sum
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from rest_framework import generics, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from pos.permissions import IsManager
 from pos.report_views import _date_param, _range
-from menu.models import Deal, MenuItemPrice
 from . import recipes, reports, services
 from .models import PurchaseInvoice, RawMaterial, StockCount, Supplier
 from .serializers import (AdjustmentSerializer, CountCreateSerializer, MaterialSerializer, PaymentSerializer,
@@ -170,6 +171,14 @@ class StockSummaryView(APIView):
         return Response(reports.stock_summary())
 
 
+class StockOverviewView(APIView):
+    """The stock book for a month: ?month=YYYY-MM (default this month)."""
+    permission_classes = [IsManager]
+
+    def get(self, request):
+        return Response(reports.stock_overview(*reports.parse_month(request.query_params.get("month"))))
+
+
 class StockLedgerView(APIView):
     permission_classes = [IsManager]
 
@@ -192,11 +201,19 @@ class PurchaseReportView(APIView):
         return Response(reports.purchase_report(*_range(request), supplier_id=int(supplier) if supplier.isdigit() else None))
 
 
+def _restaurant(request):
+    """?restaurant=woknbun|cor|shangyaki picks whose menu the recipe screen is about (default Wok & Bun)."""
+    r = request.query_params.get("restaurant", recipes.MAIN)
+    if r not in recipes.RESTAURANTS:
+        raise ValidationError({"restaurant": "Unknown restaurant."})
+    return r
+
+
 class RecipeOverviewView(APIView):
     permission_classes = [IsManager]
 
     def get(self, request):
-        return Response(recipes.overview())
+        return Response(recipes.overview(_restaurant(request)))
 
 
 class RecipeDetailView(APIView):
@@ -204,14 +221,15 @@ class RecipeDetailView(APIView):
     permission_classes = [IsManager]
 
     def put(self, request, price_id):
+        restaurant = _restaurant(request)
         try:
-            price = MenuItemPrice.objects.get(pk=price_id)
-        except MenuItemPrice.DoesNotExist:
+            price = recipes.menu_models(restaurant)[1].objects.get(pk=price_id)
+        except ObjectDoesNotExist:
             raise Http404("Menu item size not found.")
         ser = recipes.RecipeInput(data=request.data)
         ser.is_valid(raise_exception=True)
-        recipes.set_recipe(price, ser.validated_data["lines"])
-        return Response(recipes.overview())
+        recipes.set_recipe(price, ser.validated_data["lines"], restaurant)
+        return Response(recipes.overview(restaurant))
 
 
 class DealContentsView(APIView):
@@ -219,14 +237,15 @@ class DealContentsView(APIView):
     permission_classes = [IsManager]
 
     def put(self, request, deal_id):
+        restaurant = _restaurant(request)
         try:
-            deal = Deal.objects.get(pk=deal_id)
-        except Deal.DoesNotExist:
+            deal = recipes.menu_models(restaurant)[2].objects.get(pk=deal_id)
+        except ObjectDoesNotExist:
             raise Http404("Deal not found.")
-        ser = recipes.DealContentsInput(data=request.data)
+        ser = recipes.deal_contents_input(restaurant)(data=request.data)
         ser.is_valid(raise_exception=True)
-        recipes.set_deal_contents(deal, ser.validated_data["components"])
-        return Response(recipes.overview())
+        recipes.set_deal_contents(deal, ser.validated_data["components"], restaurant)
+        return Response(recipes.overview(restaurant))
 
 
 class AdjustmentView(APIView):

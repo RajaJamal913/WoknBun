@@ -3,7 +3,7 @@ import os
 from django.contrib import admin, messages
 from django.db import transaction
 
-from .models import (DealComponent, PurchaseInvoice, PurchaseInvoiceLine, PurchasePayment, RawMaterial, RecipeLine,
+from .models import (DealComponent, ExtraDealComponent, ExtraRecipeLine, PurchaseInvoice, PurchaseInvoiceLine, PurchasePayment, RawMaterial, RecipeLine,
                      StockCountLine, StockMovement, Supplier, Warehouse)
 
 admin.site.register(Warehouse)
@@ -16,6 +16,7 @@ def is_unused(material):
     return (not material.movements.exclude(movement_type="opening").exists()
             and not PurchaseInvoiceLine.objects.filter(material=material).exists()
             and not RecipeLine.objects.filter(material=material).exists()
+            and not ExtraRecipeLine.objects.filter(material=material).exists()
             and not StockCountLine.objects.filter(material=material).exists())
 
 
@@ -92,3 +93,5 @@ class StockMovementAdmin(admin.ModelAdmin):
 
 admin.site.register(RecipeLine)
 admin.site.register(DealComponent)
+admin.site.register(ExtraRecipeLine)
+admin.site.register(ExtraDealComponent)
