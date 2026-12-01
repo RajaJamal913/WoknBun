@@ -605,6 +605,38 @@ class AdminCleanupTests(InvBase):
         self.assertTrue(StockMovement.objects.filter(material_id=mat["id"]).exists())
 
 
+class AdminAvailableStockTests(InvBase):
+    def setUp(self):
+        super().setUp()
+        from django.contrib.auth import get_user_model
+        self.su = get_user_model().objects.create_superuser("root", "root@example.com", "pw")
+        self.client.force_login(self.su)
+
+    def post_change(self, mat, stock):
+        m = RawMaterial.objects.get(pk=mat["id"])
+        return self.client.post(f"/admin/inventory/rawmaterial/{m.pk}/change/", {
+            "name": m.name, "stock_unit": m.stock_unit, "purchase_unit": m.purchase_unit,
+            "purchase_factor": m.purchase_factor, "reorder_level": m.reorder_level, "is_active": "on",
+            "available_stock": stock})
+
+    def test_list_and_change_page_show_stock(self):
+        mat = self.material("Rice", opening="1500")
+        self.assertContains(self.client.get("/admin/inventory/rawmaterial/"), "1500")
+        self.assertContains(self.client.get(f"/admin/inventory/rawmaterial/{mat['id']}/change/"), 'value="1500')
+
+    def test_editing_stock_writes_the_difference_to_the_ledger(self):
+        mat = self.material("Rice", opening="1500")
+        self.assertEqual(self.post_change(mat, "1200").status_code, 302)
+        self.assertEqual(stock_on_hand(RawMaterial.objects.get(pk=mat["id"])), Decimal("1200"))
+        mv = StockMovement.objects.filter(material_id=mat["id"], movement_type="adjustment").get()
+        self.assertEqual(mv.quantity, Decimal("-300"))
+
+    def test_saving_without_changing_stock_adds_nothing(self):
+        mat = self.material("Rice", opening="1500")
+        self.post_change(mat, "1500")
+        self.assertEqual(StockMovement.objects.filter(material_id=mat["id"]).count(), 1)
+
+
 class OtherRestaurantStockTests(RecipeBase):
     """Cor and Shangyaki have their own menus and orders but share the raw materials with Wok & Bun."""
     RESTAURANTS = ("cor", "shangyaki")

@@ -1,10 +1,15 @@
 import os
+from decimal import Decimal
 
+from django import forms
 from django.contrib import admin, messages
 from django.db import transaction
+from django.db.models import Sum
+from django.db.models.functions import Coalesce
 
 from .models import (DealComponent, ExtraDealComponent, ExtraRecipeLine, PurchaseInvoice, PurchaseInvoiceLine, PurchasePayment, RawMaterial, RecipeLine,
                      StockCountLine, StockMovement, Supplier, Warehouse)
+from .services import add_movement, last_unit_cost, qty, stock_on_hand
 
 admin.site.register(Warehouse)
 admin.site.register(Supplier)
@@ -20,12 +25,49 @@ def is_unused(material):
             and not StockCountLine.objects.filter(material=material).exists())
 
 
+class RawMaterialForm(forms.ModelForm):
+    """Adds an editable 'Available stock'. It is not stored on the material: saving writes the difference to the ledger."""
+    available_stock = forms.DecimalField(
+        max_digits=14, decimal_places=3, min_value=0, required=False,
+        help_text="Current stock in the STOCK unit (e.g. grams). Change it to correct the stock; "
+                  "the difference is saved as an adjustment in Stock movements.")
+
+    class Meta:
+        model = RawMaterial
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["available_stock"].initial = stock_on_hand(self.instance) if self.instance.pk else Decimal("0")
+
+
 @admin.register(RawMaterial)
 class RawMaterialAdmin(admin.ModelAdmin):
-    list_display = ("name", "stock_unit", "purchase_unit", "purchase_factor", "reorder_level", "is_active")
+    form = RawMaterialForm
+    list_display = ("name", "stock_unit", "available_stock", "purchase_unit", "purchase_factor", "reorder_level", "is_active")
     list_filter = ("is_active",)
     search_fields = ("name",)
     actions = ["delete_mistakes", "retire"]
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(_stock=Coalesce(Sum("movements__quantity"), Decimal("0")))
+
+    @admin.display(description="Available stock", ordering="_stock")
+    def available_stock(self, obj):
+        return f"{obj._stock.normalize():f}"
+
+    def save_model(self, request, obj, form, change):
+        with transaction.atomic():
+            super().save_model(request, obj, form, change)
+            target = form.cleaned_data.get("available_stock")
+            if target is None:
+                return
+            RawMaterial.objects.select_for_update().filter(pk=obj.pk).first()   # lock while we compare
+            diff = qty(target) - stock_on_hand(obj)
+            if diff != 0:
+                kind = "adjustment" if change else "opening"
+                note = "Set from admin panel" if change else "Opening stock"
+                add_movement(obj, diff, kind, request.user, unit_cost=last_unit_cost(obj), note=note)
 
     @admin.action(description="Delete ingredients added by mistake (only if never used)")
     def delete_mistakes(self, request, queryset):
