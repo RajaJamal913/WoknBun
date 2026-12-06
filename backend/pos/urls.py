@@ -1,7 +1,7 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from .views import (
-    OpenShiftView, CloseShiftView, CurrentShiftView,
+    OpenShiftView, CloseShiftView, CurrentShiftView, LastClosedShiftView,
     OrderListCreateView, SettleOrderView, RefundOrderView, CancelOrderView,
 )
 from .customer_views import CustomerAccountView, CustomerDetailView, CustomerListCreateView
@@ -14,6 +14,7 @@ urlpatterns = [
     path("pos/auth/login/", TokenObtainPairView.as_view(), name="pos-login"),
     path("pos/auth/refresh/", TokenRefreshView.as_view(), name="pos-refresh"),
     path("pos/shifts/open/", OpenShiftView.as_view(), name="pos-shift-open"),
+    path("pos/shifts/last-closed/", LastClosedShiftView.as_view(), name="pos-shift-last-closed"),
     path("pos/shifts/current/", CurrentShiftView.as_view(), name="pos-shift-current"),
     path("pos/shifts/<int:shift_id>/close/", CloseShiftView.as_view(), name="pos-shift-close"),
     path("pos/orders/", OrderListCreateView.as_view(), name="pos-orders"),

@@ -83,6 +83,17 @@ class CurrentShiftView(APIView):
         return Response(ShiftSerializer(shift).data)
 
 
+class LastClosedShiftView(APIView):
+    """The cash left in the drawer by the most recent closed shift (any cashier) - the next shift starts from it."""
+    permission_classes = [IsCashierOrAbove]
+
+    def get(self, request):
+        shift = Shift.objects.filter(status="closed", closing_cash__isnull=False).order_by("-closed_at", "-id").first()
+        if not shift:
+            return Response({"detail": "No closed shift yet."}, status=status.HTTP_404_NOT_FOUND)
+        return Response({"id": shift.id, "closing_cash": str(shift.closing_cash), "closed_at": shift.closed_at})
+
+
 class OrderListCreateView(generics.ListCreateAPIView):
     serializer_class = OrderSerializer
 

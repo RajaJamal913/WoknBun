@@ -37,8 +37,12 @@ class OnlineOrderSerializer(serializers.ModelSerializer):
         return sale.id if sale else None
 
     def get_customer_orders(self, obj):
-        """Settled sales this customer has had (counter or website). 0 = a new customer."""
+        """Paid orders this customer has had at any of our restaurants (counter or website). 0 = a new customer."""
         if not obj.customer_id:
             return 0
-        return PosSale.objects.filter(status="settled").filter(
-            Q(customer_id=obj.customer_id) | Q(online_order__customer_id=obj.customer_id)).count()
+        from pos.customers import RESTAURANTS
+        total = 0
+        for _name, model, _item, statuses in RESTAURANTS:
+            q = Q(customer_id=obj.customer_id) | Q(online_order__customer_id=obj.customer_id) if model is PosSale else Q(customer_id=obj.customer_id)
+            total += model.objects.filter(q, status__in=statuses).count()
+        return total

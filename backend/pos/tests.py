@@ -277,3 +277,17 @@ class ShiftTests(POSBase):
         res = APIClient().post("/api/pos/auth/login/", {"username": "alice", "password": "pw"}, format="json")
         self.assertEqual(res.status_code, 200)
         self.assertIn("access", res.data)
+
+
+class LastClosedShiftTests(APITestCase):
+    def test_returns_most_recent_closed_shift_cash(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from django.utils import timezone
+        u = get_user_model().objects.create_user("lc", password="x")
+        StaffProfile.objects.create(user=u, role="cashier")
+        c = APIClient(); c.force_authenticate(u)
+        self.assertEqual(c.get("/api/pos/shifts/last-closed/").status_code, 404)
+        Shift.objects.create(cashier=u, status="closed", opening_cash=0, closing_cash="1200.00", closed_at=timezone.now())
+        r = c.get("/api/pos/shifts/last-closed/")
+        self.assertEqual((r.status_code, r.data["closing_cash"]), (200, "1200.00"))
