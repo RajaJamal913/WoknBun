@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Image from "next/image";
 import { useCart } from "@/context/CartContext";
 
 const BADGE_LABEL = {
@@ -29,11 +30,13 @@ export default function ItemCard({ item }) {
     <div className="group bg-surface border border-border rounded-2xl overflow-hidden flex flex-col hover:border-accent/40 hover:-translate-y-1 hover:shadow-card transition duration-300">
       <div className="relative aspect-[4/3] bg-surface2 flex items-center justify-center overflow-hidden">
         {item.image_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <Image
             src={item.image_url}
             alt={item.name}
-            className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+            fill
+            sizes="(min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw"
+            quality={70}
+            className="object-cover group-hover:scale-105 transition duration-500"
           />
         ) : (
           <span className="text-4xl opacity-30">🍽️</span>

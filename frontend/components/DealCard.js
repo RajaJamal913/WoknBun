@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCart } from "@/context/CartContext";
 
 export default function DealCard({ deal }) {
@@ -14,11 +15,13 @@ export default function DealCard({ deal }) {
     <div className="group relative bg-gradient-to-b from-surface2 to-surface border border-border rounded-2xl overflow-hidden flex flex-col h-full hover:border-accent/40 hover:-translate-y-1 hover:shadow-card transition duration-300">
       <div className="relative aspect-[16/10] bg-surface2 flex items-center justify-center overflow-hidden">
         {deal.image_url ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <Image
             src={deal.image_url}
             alt={deal.name}
-            className="w-full h-full object-cover group-hover:scale-105 transition duration-500"
+            fill
+            sizes="(min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw"
+            quality={70}
+            className="object-cover group-hover:scale-105 transition duration-500"
           />
         ) : (
           <span className="text-3xl opacity-30">🍽️</span>
