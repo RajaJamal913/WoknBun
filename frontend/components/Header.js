@@ -6,6 +6,7 @@ import { useLocation } from "@/context/LocationContext";
 import { useSearch } from "@/context/SearchContext";
 import { useUser } from "@/context/UserContext";
 import Image from "next/image";
+import { asset } from "@/lib/assets";
 
 export default function Header() {
   const { itemCount, setDrawerOpen } = useCart();
@@ -37,7 +38,7 @@ export default function Header() {
 
         <a href="/" className="flex items-center gap-2 shrink-0">
           <Image
-            src="/images/logo.jpeg"
+            src={asset("/images/logo.jpeg")}
             alt="Wok & Bun"
             width={250}
             height={50}

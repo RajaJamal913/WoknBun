@@ -10,7 +10,7 @@ const hostOf = (url) => {
   }
 };
 
-const ASSET_URL = "https://wok-n-bun-assets.s3.us-east-1.amazonaws.com";
+const ASSET_URL = process.env.NEXT_PUBLIC_ASSET_URL || "https://woknbunassets.s3.eu-north-1.amazonaws.com";
 
 const imageHosts = [
   "**.amazonaws.com", // any S3 bucket / region (covers the bucket you actually use)
